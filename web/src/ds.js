@@ -60,27 +60,37 @@
     set(v) {
       if (meta) meta.content = v;
       try { localStorage.setItem('ds-scheme', v); } catch (e) { /* storage blocked: still applied */ }
+      syncFavicon(preset.get());
       document.dispatchEvent(new CustomEvent('ds:theme', { detail: v }));
     },
     toggle() { this.set(this.get() === 'dark' ? 'light' : 'dark'); },
   };
   window.addEventListener('storage', (e) => {
-    if (e.key === 'ds-scheme' && e.newValue && meta) { meta.content = e.newValue; document.dispatchEvent(new CustomEvent('ds:theme', { detail: e.newValue })); }
+    if (e.key === 'ds-scheme' && e.newValue && meta) { meta.content = e.newValue; syncFavicon(preset.get()); document.dispatchEvent(new CustomEvent('ds:theme', { detail: e.newValue })); }
     if (e.key === 'ds-preset' && e.newValue) preset.set(e.newValue, { persist: false });
   });
 
   /* ---------- visual presets (data-preset on :root) ---------- */
   const PRESETS = [
-    { id: 'cobalt',  label: 'Cobalt',  tag: 'Default', swatch: '#2563eb' },
-    { id: 'emerald', label: 'Emerald', tag: 'Sharp',   swatch: '#059669' },
-    { id: 'amber',   label: 'Amber',   tag: 'Warm',    swatch: '#d97706' },
-    { id: 'violet',  label: 'Violet',  tag: 'Soft',    swatch: '#7c3aed' },
-    { id: 'rose',    label: 'Rose',    tag: 'Alert',   swatch: '#e11d48' },
-    { id: 'cyan',    label: 'Cyan',    tag: 'Radar',   swatch: '#0891b2' },
+    { id: 'cobalt',  label: 'Cobalt',  tag: 'Default', swatch: '#2563eb', light: '#1b5fd9', rx: 4 },
+    { id: 'emerald', label: 'Emerald', tag: 'Sharp',   swatch: '#059669', light: '#047857', rx: 0 },
+    { id: 'amber',   label: 'Amber',   tag: 'Warm',    swatch: '#d97706', light: '#b45309', rx: 4 },
+    { id: 'violet',  label: 'Violet',  tag: 'Soft',    swatch: '#7c3aed', light: '#6d28d9', rx: 6 },
+    { id: 'rose',    label: 'Rose',    tag: 'Alert',   swatch: '#e11d48', light: '#be123c', rx: 0 },
+    { id: 'cyan',    label: 'Cyan',    tag: 'Radar',   swatch: '#0891b2', light: '#0e7490', rx: 4 },
   ];
   const PRESET_IDS = new Set(PRESETS.map((p) => p.id));
+  const syncFavicon = (v) => {
+    const link = $('link[rel="icon"]');
+    if (!link) return;
+    const cur = PRESETS.find((p) => p.id === v) || PRESETS[0];
+    const bg = theme.get() === 'light' ? cur.light : cur.swatch;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="${cur.rx}" fill="${bg}"/><g transform="translate(4 4)" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 13h2a2 2 0 0 1 2 2v2a2 2 0 0 0 4 0v-6.998a2 2 0 0 0-.59-1.42L18 5"/><path d="M14 21V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v16"/><path d="M2 21h13"/><path d="M3 9h11"/></g></svg>`;
+    link.href = 'data:image/svg+xml,' + encodeURIComponent(svg);
+  };
   const syncPresetUI = (v) => {
     const cur = PRESETS.find((p) => p.id === v) || PRESETS[0];
+    syncFavicon(cur.id);
     for (const btn of $$('.ds-preset-btn')) {
       btn.title = `Visual Preset: ${cur.label} (${cur.tag})`;
       btn.setAttribute('aria-label', `Select visual preset (${cur.label})`);
@@ -1333,6 +1343,7 @@
     let savedPreset = '';
     try { savedPreset = localStorage.getItem('ds-preset') || ''; } catch (e) { /* noop */ }
     document.documentElement.dataset.preset = PRESET_IDS.has(savedPreset) ? savedPreset : preset.get();
+    syncFavicon(document.documentElement.dataset.preset);
 
     // Auto-mount visual preset switcher next to topbar/header theme toggle buttons
     if (!document.documentElement.hasAttribute('data-no-preset')) {
