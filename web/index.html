@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <script>try{document.querySelector('meta[name="color-scheme"]').content=localStorage.getItem('ds-scheme')||'dark';}catch(e){}</script>
+  <title>FuelSync — Vehicle Financial Dashboard</title>
+  <meta name="description" content="Track fuel consumption, maintenance costs, and vehicle expenses with analytics and insights.">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Inter+Tight:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/src/ds.css">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar landing-bar">
+    <a href="/" class="landing-brand">
+      <span class="rail-logo">FS</span>
+      <span class="rail-name">FUEL<span>//SYNC</span></span>
+    </a>
+    <div class="spacer"></div>
+    <nav class="landing-nav" aria-label="Landing Navigation">
+      <a href="#features" class="btn btn-ghost btn-sm hide-sm">Features</a>
+      <a href="/app/login" class="btn btn-ghost btn-sm hide-sm">Log in</a>
+      <button type="button" class="btn btn-ic btn-sm" data-action="theme" aria-label="Toggle color theme" title="Toggle Dark / Light Mode">
+        <i data-lucide="sun" class="when-dark"></i>
+        <i data-lucide="moon" class="when-light"></i>
+      </button>
+      <a href="/app" class="btn btn-pri btn-sm">Open Dashboard</a>
+    </nav>
+  </header>
+
+  <main class="landing-wrap">
+    <section class="hero">
+      <span class="badge b-ac b-dot">Track fuel, maintenance &amp; true vehicle ownership cost</span>
+      <h1 class="hero-title">Your Vehicle's<br>Financial Dashboard</h1>
+      <p class="hero-sub">Log fuel refills, track maintenance and repairs, monitor efficiency trends, and manage multiple vehicles in one fast dashboard.</p>
+      <div class="hero-actions">
+        <a href="/app/login" class="btn btn-pri">
+          <i data-lucide="arrow-right"></i> Start Free
+        </a>
+        <a href="/app/login" class="btn">Sign In</a>
+      </div>
+    </section>
+
+    <section id="features" class="features-sec">
+      <div class="features-head">
+        <span class="t-label c-ac">Features</span>
+        <h2 class="features-title">Everything you need to track vehicle costs</h2>
+        <p class="t-mid">Built to help you understand and optimize every kilometer and dollar spent on your vehicles.</p>
+      </div>
+
+      <div class="features-grid">
+        <article class="panel">
+          <div class="panel-h">
+            <div class="panel-t"><i data-lucide="car"></i> Multi-Vehicle Garage</div>
+          </div>
+          <div class="panel-b">
+            <p class="t-mid">Manage all your cars in one place with make, model, year, fuel type, tank capacity, and odometer tracking.</p>
+          </div>
+        </article>
+        <article class="panel">
+          <div class="panel-h">
+            <div class="panel-t"><i data-lucide="fuel"></i> Refill &amp; Efficiency Tracking</div>
+          </div>
+          <div class="panel-b">
+            <p class="t-mid">Log every fill-up with automatic fuel efficiency calculations across city, highway, mixed, and full-tank driving.</p>
+          </div>
+        </article>
+        <article class="panel">
+          <div class="panel-h">
+            <div class="panel-t"><i data-lucide="receipt"></i> Expense Categories</div>
+          </div>
+          <div class="panel-b">
+            <p class="t-mid">Record service, insurance, parts, washes, fines, and custom categories with multi-currency conversion.</p>
+          </div>
+        </article>
+        <article class="panel">
+          <div class="panel-h">
+            <div class="panel-t"><i data-lucide="line-chart"></i> Analytics &amp; Charts</div>
+          </div>
+          <div class="panel-b">
+            <p class="t-mid">Visualize monthly fuel consumption, spending breakdowns, and efficiency trends at a glance.</p>
+          </div>
+        </article>
+        <article class="panel">
+          <div class="panel-h">
+            <div class="panel-t"><i data-lucide="bell"></i> Service Reminders</div>
+          </div>
+          <div class="panel-b">
+            <p class="t-mid">Set mileage or time-based reminders for oil changes, inspections, and recurring maintenance.</p>
+          </div>
+        </article>
+        <article class="panel">
+          <div class="panel-h">
+            <div class="panel-t"><i data-lucide="globe"></i> CSV Export &amp; Multi-Currency</div>
+          </div>
+          <div class="panel-b">
+            <p class="t-mid">Export refills and expenses to CSV anytime, with daily exchange rates and metric/imperial unit support.</p>
+          </div>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="landing-foot">
+    <span class="t-meta mono">FUELSYNC</span>
+    <span class="t-dim">&mdash;</span>
+    <a href="/app" class="link">Dashboard</a>
+  </footer>
+
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <script src="/src/ds.js"></script>
+</body>
+</html>
