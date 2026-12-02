@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <script>try{document.querySelector('meta[name="color-scheme"]').content=localStorage.getItem('ds-scheme')||'dark';}catch(e){}</script>
+  <title>FuelSync — Dashboard</title>
+  <link rel="icon" type="image/svg+xml" href="/app/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Inter+Tight:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/src/ds.css">
+  <link rel="stylesheet" href="/app/styles.css">
+  <script src="/app/config.js"></script>
+</head>
+<body>
+  <div class="app" id="app" hidden>
+    <div class="scrim" data-action="nav-close" aria-hidden="true"></div>
+
+    <aside class="rail" aria-label="Primary Navigation">
+      <div class="rail-brand">
+        <div class="rail-logo">FS</div>
+        <div class="rail-name">FUEL<span>//SYNC</span></div>
+      </div>
+      <nav class="rail-scroll">
+        <div class="rail-h">Operations</div>
+        <button type="button" class="nav-i" data-nav="/refills">
+          <i data-lucide="fuel"></i><span class="nav-t" data-i18n="nav.refills">Refills</span>
+        </button>
+        <button type="button" class="nav-i" data-nav="/expenses">
+          <i data-lucide="receipt"></i><span class="nav-t" data-i18n="nav.expenses">Expenses</span>
+        </button>
+        <button type="button" class="nav-i" data-nav="/vehicles">
+          <i data-lucide="car"></i><span class="nav-t" data-i18n="nav.vehicles">Vehicles</span><span class="nav-c" id="nav-vehicles-cnt">0</span>
+        </button>
+        <div class="rail-h">Management</div>
+        <button type="button" class="nav-i" data-nav="/analytics">
+          <i data-lucide="line-chart"></i><span class="nav-t" data-i18n="nav.analytics">Analytics</span>
+        </button>
+        <button type="button" class="nav-i" data-nav="/reminders">
+          <i data-lucide="bell"></i><span class="nav-t" data-i18n="nav.reminders">Reminders</span>
+        </button>
+        <button type="button" class="nav-i" data-nav="/settings">
+          <i data-lucide="settings"></i><span class="nav-t" data-i18n="nav.settings">Settings</span>
+        </button>
+      </nav>
+      <div class="rail-foot">
+        <button type="button" class="nav-i" style="width:100%" data-action="theme" title="Toggle Dark / Light Scheme">
+          <i data-lucide="sun" class="when-dark"></i>
+          <i data-lucide="moon" class="when-light"></i>
+          <span class="nav-t">Toggle Scheme</span>
+        </button>
+        <button type="button" class="nav-i" style="width:100%" id="rail-logout-btn">
+          <i data-lucide="log-out"></i>
+          <span class="nav-t" data-i18n="nav.logout">Logout</span>
+        </button>
+      </div>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <button type="button" class="btn btn-ghost btn-ic" data-action="nav" aria-label="Toggle navigation rail" aria-expanded="false">
+          <i data-lucide="panel-left"></i>
+        </button>
+        <nav class="crumbs" aria-label="Breadcrumb">
+          <a href="/" class="cond">FUELSYNC</a>
+          <i data-lucide="chevron-right"></i>
+          <span aria-current="page" id="crumb-page">Refills</span>
+        </nav>
+        <div class="vehicle-sel-wrap" id="vehicle-sel-wrap">
+          <select id="vehicle-select" class="inp inp-sm" aria-label="Active vehicle"></select>
+        </div>
+        <div class="spacer"></div>
+        <div class="inp-ic has-end hide-sm" style="width:190px">
+          <i data-lucide="search"></i>
+          <input type="search" id="global-q" class="inp mono" placeholder="Filter table…" data-hotkey="search" aria-label="Filter table">
+          <span class="kbd">/</span>
+        </div>
+        <button type="button" class="btn btn-ic" data-action="theme" aria-label="Toggle color theme" title="Toggle Dark / Light Mode">
+          <i data-lucide="sun" class="when-dark"></i>
+          <i data-lucide="moon" class="when-light"></i>
+        </button>
+        <button type="button" class="btn btn-sm" popovertarget="user-menu" aria-label="Account menu">
+          <i data-lucide="user"></i>
+          <span class="hide-md ellip" id="user-email-btn" style="max-width:140px">Account</span>
+        </button>
+      </header>
+
+      <main class="content content-fit app-content" id="page-content"></main>
+
+      <footer class="statusbar">
+        <span id="sb-status"><span class="dot ok pulse"></span> READY</span>
+        <span id="sb-vehicle" class="t-dim hide-sm mono"></span>
+        <span class="spacer"></span>
+        <span class="hide-sm" data-sb-vp></span>
+        <span data-sb-scheme></span>
+        <span data-sb-clock></span>
+      </footer>
+
+      <div class="bulk" id="bulk-bar" inert>
+        <span class="bulk-n"><span data-bulk-n>0</span> selected</span>
+        <button type="button" class="btn btn-sm" id="bulk-export">
+          <i data-lucide="download"></i> Export CSV
+        </button>
+        <button type="button" class="btn btn-sm btn-ghost" id="bulk-clear">Clear</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="auth-view" class="auth-wrap" hidden></div>
+
+  <div id="cols-menu" class="menu" popover data-align="end"></div>
+
+  <div id="user-menu" class="menu" popover data-align="end">
+    <div class="menu-h" id="user-menu-email">Account</div>
+    <button type="button" class="menu-i" id="user-menu-settings">
+      <i data-lucide="settings"></i> <span data-i18n="nav.settings">Settings</span>
+    </button>
+    <button type="button" class="menu-i" data-action="theme">
+      <i data-lucide="sun" class="when-dark"></i>
+      <i data-lucide="moon" class="when-light"></i>
+      <span>Toggle Scheme</span>
+    </button>
+    <div class="menu-sep"></div>
+    <button type="button" class="menu-i danger" id="user-menu-logout">
+      <i data-lucide="log-out"></i> <span data-i18n="nav.logout">Logout</span>
+    </button>
+  </div>
+
+  <dialog id="app-dlg" class="drawer" closedby="any" aria-labelledby="app-dlg-title">
+    <div class="dlg-h">
+      <h2 class="dlg-t" id="app-dlg-title">Record</h2>
+      <div class="spacer"></div>
+      <button type="button" class="btn btn-ghost btn-ic btn-sm" data-close aria-label="Close">
+        <i data-lucide="x"></i>
+      </button>
+    </div>
+    <form class="dlg-b dlg-form" id="app-dlg-form"></form>
+    <div class="dlg-f">
+      <button type="button" class="btn" data-close id="app-dlg-cancel">Cancel</button>
+      <button type="submit" form="app-dlg-form" class="btn btn-pri" id="app-dlg-save">Save</button>
+    </div>
+  </dialog>
+
+  <dialog id="confirm-dlg" class="modal modal-sm" closedby="any" aria-labelledby="confirm-dlg-title">
+    <div class="dlg-h">
+      <h2 class="dlg-t" id="confirm-dlg-title">Confirm</h2>
+      <div class="spacer"></div>
+      <button type="button" class="btn btn-ghost btn-ic btn-sm" data-close aria-label="Close">
+        <i data-lucide="x"></i>
+      </button>
+    </div>
+    <div class="dlg-b">
+      <p id="confirm-dlg-msg" class="t-mid"></p>
+    </div>
+    <div class="dlg-f">
+      <button type="button" class="btn" data-close value="cancel">Cancel</button>
+      <button type="button" class="btn btn-dng btn-solid" id="confirm-dlg-ok">Delete</button>
+    </div>
+  </dialog>
+
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <script src="/src/ds.js"></script>
+  <script type="module" src="/app/app.js"></script>
+</body>
+</html>
