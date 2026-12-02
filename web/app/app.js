@@ -8,6 +8,9 @@ const {
   icons,
   fmt,
   toast,
+  theme,
+  preset,
+  select,
   openDialog,
   closeDialog,
   Chart,
@@ -141,13 +144,18 @@ function syncShellMeta(activeRoute, crumbLabel) {
       </select>
     `;
     const sel = $('#vehicle-select', wrap);
-    sel?.addEventListener('change', (e) => {
-      state.activeVehicleId = e.target.value;
-      localStorage.setItem('activeVehicleId', state.activeVehicleId);
-      if (appEl) appEl.dataset.mnav = '';
-      render();
-    });
-    upgradeSelects(wrap);
+    if (sel) {
+      select(sel, {
+        onChange: (val) => {
+          if (val === state.activeVehicleId) return;
+          state.activeVehicleId = val;
+          if (val) localStorage.setItem('activeVehicleId', val);
+          else localStorage.removeItem('activeVehicleId');
+          if (appEl) appEl.dataset.mnav = '';
+          render();
+        },
+      });
+    }
   }
 
   syncI18nLabels();
@@ -674,7 +682,9 @@ async function renderRefills(bootPromise = null, seq = renderSeq) {
   bulkExportHandler = () => download('refills-selected.csv', toCSV(tbl.selected(), exportCols), 'text/csv');
 
   const load = async (append = false) => {
-    const res = await api.refills.list(state.activeVehicleId, append ? nextToken : undefined);
+    const vid = state.activeVehicleId;
+    const res = await api.refills.list(vid, append ? nextToken : undefined);
+    if (seq !== renderSeq) return;
     items = append ? [...items, ...(res.refills || [])] : (res.refills || []);
     nextToken = res.nextToken || null;
     moreBtn.hidden = !nextToken;
@@ -810,7 +820,7 @@ async function renderRefills(bootPromise = null, seq = renderSeq) {
 }
 
 // --- EXPENSES ---
-async function renderExpenses() {
+async function renderExpenses(seq = renderSeq) {
   cleanupView();
   syncShellMeta('/expenses', t('expenses.title'));
 
@@ -946,7 +956,9 @@ async function renderExpenses() {
   bulkExportHandler = () => download('expenses-selected.csv', toCSV(tbl.selected(), exportCols), 'text/csv');
 
   const load = async (append = false) => {
-    const res = await api.expenses.list(state.activeVehicleId, append ? nextToken : undefined);
+    const vid = state.activeVehicleId;
+    const res = await api.expenses.list(vid, append ? nextToken : undefined);
+    if (seq !== renderSeq) return;
     items = append ? [...items, ...(res.expenses || [])] : (res.expenses || []);
     nextToken = res.nextToken || null;
     moreBtn.hidden = !nextToken;
@@ -1163,9 +1175,19 @@ async function renderAnalytics(seq = renderSeq) {
 }
 
 // --- REMINDERS ---
-async function renderReminders() {
+async function renderReminders(seq = renderSeq) {
   cleanupView();
   syncShellMeta('/reminders', t('reminders.title'));
+
+  if (!state.activeVehicleId) {
+    pageContent.innerHTML = `
+      <section class="panel">
+        <div class="panel-b"><div class="empty"><i data-lucide="car"></i><span>${esc(t('common.noVehicle'))}</span></div></div>
+      </section>
+    `;
+    icons(pageContent);
+    return;
+  }
 
   pageContent.innerHTML = `
     <div class="tbl-shell" id="reminders-tbl">
@@ -1248,9 +1270,11 @@ async function renderReminders() {
   columnMenu($('#cols-menu'), tbl);
 
   const load = async () => {
+    const vid = state.activeVehicleId;
     const res = await api.reminders.list();
+    if (seq !== renderSeq) return;
     tbl.cache.clear();
-    tbl.setData(res.reminders || []);
+    tbl.setData((res.reminders || []).filter((r) => r.vehicleId === vid));
   };
 
   $('#add-rem-btn', pageContent).addEventListener('click', () => {
@@ -1366,10 +1390,40 @@ async function renderSettings() {
           <button type="submit" class="btn btn-pri btn-sm">Update Profile</button>
         </div>
       </form>
+
+      <section class="panel" id="appearance-panel">
+        <div class="panel-h">
+          <div class="panel-t"><i data-lucide="palette"></i> Appearance</div>
+        </div>
+        <div class="panel-b dlg-form">
+          <div class="field">
+            <label>Color Scheme</label>
+            <div class="seg" data-seg id="s-scheme-seg" role="group" aria-label="Color Scheme">
+              <button type="button" value="dark" aria-pressed="${theme.get() === 'dark'}"><i data-lucide="moon"></i> Dark</button>
+              <button type="button" value="light" aria-pressed="${theme.get() === 'light'}"><i data-lucide="sun"></i> Light</button>
+            </div>
+          </div>
+          <div class="field"><label for="s-preset">Visual Preset</label>
+            <select id="s-preset" class="inp" aria-label="Visual Preset">
+              ${preset.list.map((p) => `<option value="${esc(p.id)}" ${p.id === preset.get() ? 'selected' : ''}>${esc(p.label)} — ${esc(p.tag)}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+      </section>
     </div>
   `;
   icons(pageContent);
+  const presetSel = $('#s-preset', pageContent);
+  if (presetSel) {
+    select(presetSel, {
+      onChange: (val) => preset.set(val),
+    });
+  }
   upgradeSelects(pageContent);
+
+  $('#s-scheme-seg', pageContent)?.addEventListener('seg', (e) => {
+    theme.set(e.detail);
+  });
 
   $('#settings-form', pageContent).addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -1449,9 +1503,9 @@ async function render() {
   }
 
   if (route === '/vehicles') return renderVehicles();
-  if (route === '/expenses') return renderExpenses();
+  if (route === '/expenses') return renderExpenses(seq);
   if (route === '/analytics') return renderAnalytics(seq);
-  if (route === '/reminders') return renderReminders();
+  if (route === '/reminders') return renderReminders(seq);
   if (route === '/settings') return renderSettings();
   return renderRefills(bootPromise, seq);
 }
