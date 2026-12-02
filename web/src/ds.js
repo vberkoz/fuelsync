@@ -66,7 +66,50 @@
   };
   window.addEventListener('storage', (e) => {
     if (e.key === 'ds-scheme' && e.newValue && meta) { meta.content = e.newValue; document.dispatchEvent(new CustomEvent('ds:theme', { detail: e.newValue })); }
+    if (e.key === 'ds-preset' && e.newValue) preset.set(e.newValue, { persist: false });
   });
+
+  /* ---------- visual presets (data-preset on :root) ---------- */
+  const PRESETS = [
+    { id: 'cobalt',  label: 'Cobalt',  tag: 'Default', swatch: '#2563eb' },
+    { id: 'emerald', label: 'Emerald', tag: 'Sharp',   swatch: '#059669' },
+    { id: 'amber',   label: 'Amber',   tag: 'Warm',    swatch: '#d97706' },
+    { id: 'violet',  label: 'Violet',  tag: 'Soft',    swatch: '#7c3aed' },
+    { id: 'rose',    label: 'Rose',    tag: 'Alert',   swatch: '#e11d48' },
+    { id: 'cyan',    label: 'Cyan',    tag: 'Radar',   swatch: '#0891b2' },
+  ];
+  const PRESET_IDS = new Set(PRESETS.map((p) => p.id));
+  const syncPresetUI = (v) => {
+    const cur = PRESETS.find((p) => p.id === v) || PRESETS[0];
+    for (const btn of $$('.ds-preset-btn')) {
+      btn.title = `Visual Preset: ${cur.label} (${cur.tag})`;
+      btn.setAttribute('aria-label', `Select visual preset (${cur.label})`);
+    }
+    for (const mi of $$('#ds-preset-menu [data-preset-id]')) {
+      mi.setAttribute('aria-checked', String(mi.dataset.presetId === cur.id));
+    }
+  };
+  const preset = {
+    list: PRESETS,
+    get: () => (PRESET_IDS.has(document.documentElement.dataset.preset) ? document.documentElement.dataset.preset : 'cobalt'),
+    set(id, { persist = true } = {}) {
+      const v = PRESET_IDS.has(id) ? id : 'cobalt';
+      document.documentElement.dataset.preset = v;
+      if (persist) { try { localStorage.setItem('ds-preset', v); } catch (e) { /* storage blocked: still applied */ } }
+      syncPresetUI(v);
+      document.dispatchEvent(new CustomEvent('ds:preset', { detail: v }));
+      return v;
+    },
+    random() {
+      const cur = this.get();
+      const pool = PRESETS.filter((p) => p.id !== cur);
+      return this.set(pool[Math.floor(Math.random() * pool.length)].id);
+    },
+    cycle() {
+      const idx = PRESETS.findIndex((p) => p.id === this.get());
+      return this.set(PRESETS[(idx + 1) % PRESETS.length].id);
+    },
+  };
 
   /* ---------- toasts (top-layer popover so they sit above modals) ---------- */
   let toastHost;
@@ -1287,6 +1330,48 @@
   const init = () => {
     const app = $('.app');
     if (app) { try { if (localStorage.getItem('ds-nav') === 'open') app.dataset.nav = 'open'; } catch (e) { /* noop */ } }
+    let savedPreset = '';
+    try { savedPreset = localStorage.getItem('ds-preset') || ''; } catch (e) { /* noop */ }
+    document.documentElement.dataset.preset = PRESET_IDS.has(savedPreset) ? savedPreset : preset.get();
+
+    // Auto-mount visual preset switcher next to topbar/header theme toggle buttons
+    if (!document.documentElement.hasAttribute('data-no-preset')) {
+      const themeBtns = $$('.btn[data-action="theme"]:not([data-no-preset])').filter((b) => !b.previousElementSibling?.classList.contains('ds-preset-btn'));
+      if (themeBtns.length) {
+        let menu = $('#ds-preset-menu');
+        if (!menu) {
+          menu = document.createElement('div');
+          menu.id = 'ds-preset-menu';
+          menu.className = 'menu ds-preset-menu';
+          menu.setAttribute('popover', '');
+          menu.dataset.align = 'end';
+          menu.setAttribute('role', 'menu');
+          menu.setAttribute('aria-label', 'Visual presets');
+          menu.innerHTML = '<div class="menu-h">Visual Preset</div>' +
+            PRESETS.map((p) => `<button type="button" class="menu-i" role="menuitemradio" data-preset-id="${p.id}"><span class="ds-swatch" style="--sw:${p.swatch}" aria-hidden="true"></span><span>${p.label}</span><span class="menu-tag">${p.tag}</span></button>`).join('') +
+            '<div class="menu-sep"></div>' +
+            '<button type="button" class="menu-i" data-preset-random data-keep><svg class="lucide" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 14 4 4-4 4"/><path d="m18 2 4 4-4 4"/><path d="M2 18h1.973a4 4 0 0 0 3.3-1.7l5.454-8.6a4 4 0 0 1 3.3-1.7H22"/><path d="M2 6h1.972a4 4 0 0 1 3.6 2.2"/><path d="M22 18h-6.041a4 4 0 0 1-3.3-1.8l-.359-.45"/></svg><span>Random preset</span></button>';
+          menu.addEventListener('click', (e) => {
+            const item = e.target.closest('[data-preset-id]');
+            if (item) { preset.set(item.dataset.presetId); return; }
+            if (e.target.closest('[data-preset-random]')) {
+              const id = preset.random();
+              toast('Preset: ' + id, 'ok');
+            }
+          });
+          document.body.append(menu);
+        }
+        for (const tb of themeBtns) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'btn btn-ic ds-preset-btn' + (tb.classList.contains('btn-ghost') ? ' btn-ghost' : '');
+          btn.setAttribute('popovertarget', 'ds-preset-menu');
+          btn.innerHTML = '<span class="ds-swatch" aria-hidden="true"></span>';
+          tb.before(btn);
+        }
+        syncPresetUI(preset.get());
+      }
+    }
 
     document.addEventListener('click', (e) => {
       const t = e.target.closest('[data-action],[data-open],[data-close],[data-copy],[popovertarget]');
@@ -1339,18 +1424,20 @@
       d.addEventListener('close', () => queueMicrotask(() => { d.returnValue = ''; }));
     }
 
-    // statusbar live clock, viewport size, and active scheme readout
-    const sbClock = $('[data-sb-clock]'), sbVp = $('[data-sb-vp]'), sbScheme = $('[data-sb-scheme]');
+    // statusbar live clock, viewport size, and active scheme/preset readout
+    const sbClock = $('[data-sb-clock]'), sbVp = $('[data-sb-vp]'), sbScheme = $('[data-sb-scheme]'), sbPreset = $('[data-sb-preset]');
     const syncSb = () => {
       if (sbClock) sbClock.textContent = fmt.ts(Date.now()) + ' UTC';
       if (sbVp) sbVp.textContent = innerWidth + '×' + innerHeight;
       if (sbScheme) sbScheme.textContent = theme.get().toUpperCase();
+      if (sbPreset) sbPreset.textContent = preset.get().toUpperCase();
     };
-    if (sbClock || sbVp || sbScheme) {
+    if (sbClock || sbVp || sbScheme || sbPreset) {
       syncSb();
       if (sbClock) setInterval(() => { sbClock.textContent = fmt.ts(Date.now()) + ' UTC'; }, 1000);
       if (sbVp) window.addEventListener('resize', () => { sbVp.textContent = innerWidth + '×' + innerHeight; });
       if (sbScheme) document.addEventListener('ds:theme', () => { sbScheme.textContent = theme.get().toUpperCase(); });
+      if (sbPreset) document.addEventListener('ds:preset', () => { sbPreset.textContent = preset.get().toUpperCase(); });
     }
 
     lightDismissFallback();
@@ -1377,5 +1464,5 @@
   };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 
-  window.DS = { $, $$, esc, clamp, debounce, uniq, icons, fmt, rng, theme, toast, openDialog, closeDialog, place, spark, Chart, DataTable, columnMenu, bulk, toCSV, download, copy, pad, CustomSelect, Combobox, upgradeSelects, upgradePickers, select: (el, o) => new CustomSelect(el, o), combobox: (el, o) => new Combobox(el, o) };
+  window.DS = { $, $$, esc, clamp, debounce, uniq, icons, fmt, rng, theme, preset, toast, openDialog, closeDialog, place, spark, Chart, DataTable, columnMenu, bulk, toCSV, download, copy, pad, CustomSelect, Combobox, upgradeSelects, upgradePickers, select: (el, o) => new CustomSelect(el, o), combobox: (el, o) => new Combobox(el, o) };
 })();

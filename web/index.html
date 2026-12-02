@@ -1,23 +1,24 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-preset="amber">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <script>try{document.querySelector('meta[name="color-scheme"]').content=localStorage.getItem('ds-scheme')||'dark';}catch(e){}</script>
+  <script>try{document.querySelector('meta[name="color-scheme"]').content=localStorage.getItem('ds-scheme')||'dark';var p=localStorage.getItem('ds-preset');if(p)document.documentElement.dataset.preset=p;}catch(e){}</script>
   <title>FuelSync — Vehicle Financial Dashboard</title>
   <meta name="description" content="Track fuel consumption, maintenance costs, and vehicle expenses with analytics and insights.">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Inter+Tight:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Inter+Tight:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+  <noscript><link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Inter+Tight:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet"></noscript>
   <link rel="stylesheet" href="/src/ds.css">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
   <header class="topbar landing-bar">
     <a href="/" class="landing-brand">
-      <span class="rail-logo">FS</span>
+      <span class="rail-logo"><i data-lucide="fuel"></i></span>
       <span class="rail-name">FUEL<span>//SYNC</span></span>
     </a>
     <div class="spacer"></div>
@@ -111,7 +112,7 @@
     <a href="/app" class="link">Dashboard</a>
   </footer>
 
-  <script src="https://unpkg.com/lucide@latest"></script>
-  <script src="/src/ds.js"></script>
+  <script defer src="https://unpkg.com/lucide@latest"></script>
+  <script defer src="/src/ds.js"></script>
 </body>
 </html>

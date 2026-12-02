@@ -148,6 +148,91 @@ async function queryAll(params) {
   return items;
 }
 
+async function getOrCreateSettings(userId) {
+  const res = await ddb.send(new GetCommand({ TableName: TABLE_NAME, Key: { PK: `USER#${userId}`, SK: 'SETTINGS' } }));
+  if (res.Item) return res.Item;
+  const settings = {
+    PK: `USER#${userId}`,
+    SK: 'SETTINGS',
+    units: 'imperial',
+    dateFormat: 'MM/DD/YYYY',
+    notifications: true,
+    preferredCurrency: 'USD',
+    createdAt: Date.now(),
+    updatedAt: Date.now()
+  };
+  await ddb.send(new PutCommand({ TableName: TABLE_NAME, Item: settings }));
+  return settings;
+}
+
+async function listRefills(vehicleId, limit = 50, nextTokenIn) {
+  const exclusiveStartKey = nextTokenIn
+    ? JSON.parse(Buffer.from(nextTokenIn, 'base64').toString('utf8'))
+    : undefined;
+  const res = await ddb.send(new QueryCommand({
+    TableName: TABLE_NAME,
+    KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
+    ExpressionAttributeValues: { ':pk': `VEHICLE#${vehicleId}`, ':sk': 'REFILL#' },
+    ScanIndexForward: false,
+    Limit: limit,
+    ExclusiveStartKey: exclusiveStartKey
+  }));
+  const nextToken = res.LastEvaluatedKey
+    ? Buffer.from(JSON.stringify(res.LastEvaluatedKey)).toString('base64')
+    : undefined;
+  return { refills: res.Items || [], nextToken };
+}
+
+function buildStatistics(refills, expenses) {
+  const totalFuelCost = refills.reduce((s, r) => s + (r.baseAmount || r.totalCost || 0), 0);
+  const totalExpenseCost = expenses.reduce((s, e) => s + (e.baseAmount || e.amount || 0), 0);
+  const totalVolume = refills.reduce((s, r) => s + (r.volume || 0), 0);
+  return {
+    refills: {
+      count: refills.length,
+      totalCost: totalFuelCost,
+      totalVolume,
+      avgPricePerUnit: totalVolume > 0 ? totalFuelCost / totalVolume : 0,
+      avgCost: refills.length > 0 ? totalFuelCost / refills.length : 0
+    },
+    expenses: {
+      count: expenses.length,
+      totalCost: totalExpenseCost,
+      avgCost: expenses.length > 0 ? totalExpenseCost / expenses.length : 0
+    },
+    totals: { allCosts: totalFuelCost + totalExpenseCost },
+    efficiency: calculateEfficiency(refills)
+  };
+}
+
+function buildCharts(refills, expenses) {
+  const monthly = {};
+  const efficiency = calculateEfficiency(refills);
+  for (const r of refills) {
+    const d = new Date(r.timestamp);
+    const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    if (!monthly[k]) monthly[k] = { fuel: 0, expenses: 0, volume: 0 };
+    monthly[k].fuel += r.baseAmount || r.totalCost || 0;
+    monthly[k].volume += r.volume || 0;
+  }
+  for (const e of expenses) {
+    const d = new Date(e.timestamp);
+    const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    if (!monthly[k]) monthly[k] = { fuel: 0, expenses: 0, volume: 0 };
+    monthly[k].expenses += e.baseAmount || e.amount || 0;
+  }
+  const sorted = Object.keys(monthly).sort();
+  const labels = sorted.map((k) => {
+    const [y, mo] = k.split('-');
+    return new Date(parseInt(y, 10), parseInt(mo, 10) - 1).toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+  });
+  return {
+    fuelConsumption: { labels, data: sorted.map((k) => monthly[k].volume) },
+    costs: { labels, fuel: sorted.map((k) => monthly[k].fuel), expenses: sorted.map((k) => monthly[k].expenses) },
+    efficiency: { labels: labels.slice(-efficiency.trend.length), data: efficiency.trend }
+  };
+}
+
 export const handler = async (event) => {
   // Scheduled EventBridge trigger for daily exchange rates
   if (event.source === 'aws.events') {
@@ -175,6 +260,42 @@ export const handler = async (event) => {
     const claims = getClaims(event);
     const userId = claims.sub;
     if (!userId) return json(401, { error: 'Unauthorized' });
+
+    // /bootstrap
+    if (path === '/bootstrap' && method === 'GET') {
+      const requestedVehicleId = event.queryStringParameters?.vehicleId || '';
+      const incParam = event.queryStringParameters?.includeRefills;
+      const includeRefills = incParam === '1' || incParam === 'true';
+
+      const [vehiclesRes, settings, speculativeRefills] = await Promise.all([
+        ddb.send(new QueryCommand({
+          TableName: TABLE_NAME,
+          KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
+          ExpressionAttributeValues: { ':pk': `USER#${userId}`, ':sk': 'VEHICLE#' }
+        })),
+        getOrCreateSettings(userId),
+        includeRefills && requestedVehicleId ? listRefills(requestedVehicleId, 50) : Promise.resolve(null)
+      ]);
+
+      const vehicles = vehiclesRes.Items || [];
+      const activeVehicleId = (requestedVehicleId && vehicles.some((v) => v.vehicleId === requestedVehicleId))
+        ? requestedVehicleId
+        : (vehicles[0]?.vehicleId || '');
+
+      let refillsData = null;
+      if (includeRefills && activeVehicleId) {
+        refillsData = (activeVehicleId === requestedVehicleId && speculativeRefills)
+          ? speculativeRefills
+          : await listRefills(activeVehicleId, 50);
+      }
+
+      return json(200, {
+        vehicles,
+        settings,
+        activeVehicleId,
+        ...(includeRefills ? { refills: refillsData?.refills || [], nextToken: refillsData?.nextToken } : {})
+      });
+    }
 
     // /vehicles
     if (path === '/vehicles' && method === 'GET') {
@@ -288,21 +409,7 @@ export const handler = async (event) => {
       if (method === 'GET') {
         const limit = event.queryStringParameters?.limit ? parseInt(event.queryStringParameters.limit, 10) : 50;
         const nextTokenIn = event.queryStringParameters?.nextToken;
-        const exclusiveStartKey = nextTokenIn
-          ? JSON.parse(Buffer.from(nextTokenIn, 'base64').toString('utf8'))
-          : undefined;
-        const res = await ddb.send(new QueryCommand({
-          TableName: TABLE_NAME,
-          KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
-          ExpressionAttributeValues: { ':pk': `VEHICLE#${vehicleId}`, ':sk': 'REFILL#' },
-          ScanIndexForward: false,
-          Limit: limit,
-          ExclusiveStartKey: exclusiveStartKey
-        }));
-        const nextToken = res.LastEvaluatedKey
-          ? Buffer.from(JSON.stringify(res.LastEvaluatedKey)).toString('base64')
-          : undefined;
-        return json(200, { refills: res.Items || [], nextToken });
+        return json(200, await listRefills(vehicleId, limit, nextTokenIn));
       }
       if (method === 'POST') {
         const body = parseBody(event);
@@ -520,25 +627,7 @@ export const handler = async (event) => {
         queryAll({ TableName: TABLE_NAME, KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)', ExpressionAttributeValues: { ':pk': `VEHICLE#${vehicleId}`, ':sk': 'REFILL#' } }),
         queryAll({ TableName: TABLE_NAME, KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)', ExpressionAttributeValues: { ':pk': `VEHICLE#${vehicleId}`, ':sk': 'EXPENSE#' } })
       ]);
-      const totalFuelCost = refills.reduce((s, r) => s + (r.baseAmount || r.totalCost || 0), 0);
-      const totalExpenseCost = expenses.reduce((s, e) => s + (e.baseAmount || e.amount || 0), 0);
-      const totalVolume = refills.reduce((s, r) => s + (r.volume || 0), 0);
-      return json(200, {
-        refills: {
-          count: refills.length,
-          totalCost: totalFuelCost,
-          totalVolume,
-          avgPricePerUnit: totalVolume > 0 ? totalFuelCost / totalVolume : 0,
-          avgCost: refills.length > 0 ? totalFuelCost / refills.length : 0
-        },
-        expenses: {
-          count: expenses.length,
-          totalCost: totalExpenseCost,
-          avgCost: expenses.length > 0 ? totalExpenseCost / expenses.length : 0
-        },
-        totals: { allCosts: totalFuelCost + totalExpenseCost },
-        efficiency: calculateEfficiency(refills)
-      });
+      return json(200, buildStatistics(refills, expenses));
     }
 
     // /vehicles/:id/charts
@@ -548,30 +637,19 @@ export const handler = async (event) => {
         queryAll({ TableName: TABLE_NAME, KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)', ExpressionAttributeValues: { ':pk': `VEHICLE#${vehicleId}`, ':sk': 'REFILL#' }, ScanIndexForward: false }),
         queryAll({ TableName: TABLE_NAME, KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)', ExpressionAttributeValues: { ':pk': `VEHICLE#${vehicleId}`, ':sk': 'EXPENSE#' }, ScanIndexForward: false })
       ]);
-      const monthly = {};
-      const efficiency = calculateEfficiency(refills);
-      for (const r of refills) {
-        const d = new Date(r.timestamp);
-        const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-        if (!monthly[k]) monthly[k] = { fuel: 0, expenses: 0, volume: 0 };
-        monthly[k].fuel += r.baseAmount || r.totalCost || 0;
-        monthly[k].volume += r.volume || 0;
-      }
-      for (const e of expenses) {
-        const d = new Date(e.timestamp);
-        const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-        if (!monthly[k]) monthly[k] = { fuel: 0, expenses: 0, volume: 0 };
-        monthly[k].expenses += e.baseAmount || e.amount || 0;
-      }
-      const sorted = Object.keys(monthly).sort();
-      const labels = sorted.map((k) => {
-        const [y, mo] = k.split('-');
-        return new Date(parseInt(y, 10), parseInt(mo, 10) - 1).toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
-      });
+      return json(200, buildCharts(refills, expenses));
+    }
+
+    // /vehicles/:id/analytics (combined statistics + charts in a single query pass)
+    if ((m = path.match(/^\/vehicles\/([^/]+)\/analytics$/)) && method === 'GET') {
+      const vehicleId = m[1];
+      const [refills, expenses] = await Promise.all([
+        queryAll({ TableName: TABLE_NAME, KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)', ExpressionAttributeValues: { ':pk': `VEHICLE#${vehicleId}`, ':sk': 'REFILL#' }, ScanIndexForward: false }),
+        queryAll({ TableName: TABLE_NAME, KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)', ExpressionAttributeValues: { ':pk': `VEHICLE#${vehicleId}`, ':sk': 'EXPENSE#' }, ScanIndexForward: false })
+      ]);
       return json(200, {
-        fuelConsumption: { labels, data: sorted.map((k) => monthly[k].volume) },
-        costs: { labels, fuel: sorted.map((k) => monthly[k].fuel), expenses: sorted.map((k) => monthly[k].expenses) },
-        efficiency: { labels: labels.slice(-efficiency.trend.length), data: efficiency.trend }
+        statistics: buildStatistics(refills, expenses),
+        charts: buildCharts(refills, expenses)
       });
     }
 
@@ -605,22 +683,8 @@ export const handler = async (event) => {
     // /users/settings
     if (path === '/users/settings') {
       if (method === 'GET') {
-        const res = await ddb.send(new GetCommand({ TableName: TABLE_NAME, Key: { PK: `USER#${userId}`, SK: 'SETTINGS' } }));
-        if (!res.Item) {
-          const settings = {
-            PK: `USER#${userId}`,
-            SK: 'SETTINGS',
-            units: 'imperial',
-            dateFormat: 'MM/DD/YYYY',
-            notifications: true,
-            preferredCurrency: 'USD',
-            createdAt: Date.now(),
-            updatedAt: Date.now()
-          };
-          await ddb.send(new PutCommand({ TableName: TABLE_NAME, Item: settings }));
-          return json(200, { settings });
-        }
-        return json(200, { settings: res.Item });
+        const settings = await getOrCreateSettings(userId);
+        return json(200, { settings });
       }
       if (method === 'PUT') {
         const { units, dateFormat, notifications, language, preferredCurrency } = parseBody(event);

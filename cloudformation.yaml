@@ -126,8 +126,8 @@ Resources:
         - !Sub 'https://${DomainName}/'
       ExplicitAuthFlows:
         - ALLOW_REFRESH_TOKEN_AUTH
-      AccessTokenValidity: 15
-      IdTokenValidity: 15
+      AccessTokenValidity: 60
+      IdTokenValidity: 60
       RefreshTokenValidity: 7
       TokenValidityUnits:
         AccessToken: minutes
@@ -313,7 +313,7 @@ Resources:
       Handler: index.handler
       Role: !GetAtt ApiLambdaRole.Arn
       Timeout: 30
-      MemorySize: 256
+      MemorySize: 512
       Code:
         S3Bucket: !Ref UploadsBucket
         S3Key: !Ref LambdaCodeKey
@@ -340,6 +340,7 @@ Resources:
         AllowHeaders:
           - Content-Type
           - Authorization
+        MaxAge: 86400
 
   HttpApiStage:
     Type: AWS::ApiGatewayV2::Stage

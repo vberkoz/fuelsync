@@ -20,6 +20,9 @@ export const authStore = {
     localStorage.removeItem('accessToken');
     localStorage.removeItem('refreshToken');
     localStorage.removeItem('userEmail');
+    localStorage.removeItem('activeVehicleId');
+    localStorage.removeItem('fuelsync_vehicles_cache');
+    localStorage.removeItem('fuelsync_settings_cache');
   },
   isAuthenticated() {
     return !!this.idToken;
@@ -107,31 +110,51 @@ export function logout() {
   }
 }
 
+function isTokenExpiringSoon(token, skewSec = 60) {
+  const { exp } = decodeJwtPayload(token);
+  if (!exp) return true;
+  return exp * 1000 <= Date.now() + skewSec * 1000;
+}
+
+let refreshPromise = null;
+
 async function tryRefresh() {
   if (!authStore.refreshToken || !getCognitoDomain() || !cfg().clientId) return false;
-  try {
-    const body = new URLSearchParams({
-      grant_type: 'refresh_token',
-      client_id: cfg().clientId,
-      refresh_token: authStore.refreshToken
-    });
-    const res = await fetch(`${getCognitoDomain()}/oauth2/token`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: body.toString()
-    });
-    if (!res.ok) return false;
-    const data = await res.json();
-    if (!data.id_token) return false;
-    authStore.setTokens(data.id_token, data.access_token, null);
-    return true;
-  } catch {
-    return false;
-  }
+  if (refreshPromise) return refreshPromise;
+  refreshPromise = (async () => {
+    try {
+      const body = new URLSearchParams({
+        grant_type: 'refresh_token',
+        client_id: cfg().clientId,
+        refresh_token: authStore.refreshToken
+      });
+      const res = await fetch(`${getCognitoDomain()}/oauth2/token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: body.toString()
+      });
+      if (!res.ok) return false;
+      const data = await res.json();
+      if (!data.id_token) return false;
+      authStore.setTokens(data.id_token, data.access_token, null);
+      return true;
+    } catch {
+      return false;
+    }
+  })().finally(() => {
+    refreshPromise = null;
+  });
+  return refreshPromise;
 }
 
 async function request(path, options = {}, auth = true) {
-  const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
+  if (auth && authStore.idToken && isTokenExpiringSoon(authStore.idToken) && authStore.refreshToken) {
+    await tryRefresh();
+  }
+  const headers = { ...(options.headers || {}) };
+  if (options.body != null && !headers['Content-Type']) {
+    headers['Content-Type'] = 'application/json';
+  }
   if (auth && authStore.idToken) {
     headers.Authorization = `Bearer ${authStore.idToken}`;
   }
@@ -156,6 +179,15 @@ async function request(path, options = {}, auth = true) {
 }
 
 export const api = {
+  bootstrap: {
+    get: (vehicleId, includeRefills = false) => {
+      const p = new URLSearchParams();
+      if (vehicleId) p.set('vehicleId', vehicleId);
+      if (includeRefills) p.set('includeRefills', '1');
+      const qs = p.toString();
+      return request(`/bootstrap${qs ? `?${qs}` : ''}`);
+    }
+  },
   brands: {
     list: () => request('/brands', {}, false)
   },
@@ -188,6 +220,9 @@ export const api = {
   },
   charts: {
     get: (vehicleId) => request(`/vehicles/${vehicleId}/charts`)
+  },
+  analytics: {
+    get: (vehicleId) => request(`/vehicles/${vehicleId}/analytics`)
   },
   settings: {
     get: () => request('/users/settings'),

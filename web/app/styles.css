@@ -1,7 +1,3 @@
-html, body {
-  overflow: hidden;
-}
-
 .app-content {
   display: flex;
   flex-direction: column;
@@ -11,6 +7,10 @@ html, body {
 
 .app-content.content-fit {
   overflow: hidden;
+}
+
+.app-content:not(.content-fit) > * {
+  flex: none;
 }
 
 .app-content > .tbl-shell {
@@ -54,9 +54,34 @@ html, body {
   height: 180px;
 }
 
+.rail-vehicle {
+  flex: none;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--ln);
+}
+
 .vehicle-sel-wrap {
-  min-width: 170px;
-  max-width: 240px;
+  padding: 0 10px;
+}
+
+.vehicle-sel-wrap > .c-select,
+.vehicle-sel-wrap > select {
+  width: 100%;
+}
+
+@media (min-width: 768px) {
+  .app:not([data-nav="open"]) .rail-vehicle {
+    display: none;
+  }
+}
+
+@media (max-width: 767.98px) {
+  .rail-vehicle {
+    padding-bottom: 12px;
+  }
+  .vehicle-sel-wrap {
+    padding: 0 16px;
+  }
 }
 
 .settings-grid {

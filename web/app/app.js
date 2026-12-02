@@ -25,16 +25,28 @@ const appEl = $('#app');
 const authEl = $('#auth-view');
 const pageContent = $('#page-content');
 
+const DEFAULT_SETTINGS = { units: 'metric', preferredCurrency: 'USD', dateFormat: 'YYYY-MM-DD', notifications: true };
+
+function readJsonCache(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 const state = {
-  vehicles: [],
+  vehicles: readJsonCache('fuelsync_vehicles_cache', []),
   activeVehicleId: localStorage.getItem('activeVehicleId') || '',
-  settings: { units: 'metric', preferredCurrency: 'USD', dateFormat: 'YYYY-MM-DD', notifications: true },
+  settings: { ...DEFAULT_SETTINGS, ...readJsonCache('fuelsync_settings_cache', {}) },
   brands: [],
   categories: [],
 };
 
 let activeTable = null;
 let bulkExportHandler = null;
+let renderSeq = 0;
 
 function getRoute() {
   let p = window.location.pathname.replace(/^\/app/, '') || '/';
@@ -122,7 +134,7 @@ function syncShellMeta(activeRoute, crumbLabel) {
   const wrap = $('#vehicle-sel-wrap');
   if (wrap) {
     wrap.innerHTML = `
-      <select id="vehicle-select" class="inp inp-sm" aria-label="Active vehicle">
+      <select id="vehicle-select" class="inp" aria-label="Active vehicle">
         ${state.vehicles.length === 0
           ? `<option value="">${esc(t('common.noVehicle'))}</option>`
           : state.vehicles.map((v) => `<option value="${esc(v.vehicleId)}" ${v.vehicleId === state.activeVehicleId ? 'selected' : ''}>${esc(v.make)} ${esc(v.model)} (${esc(v.year || '')})</option>`).join('')}
@@ -132,6 +144,7 @@ function syncShellMeta(activeRoute, crumbLabel) {
     sel?.addEventListener('change', (e) => {
       state.activeVehicleId = e.target.value;
       localStorage.setItem('activeVehicleId', state.activeVehicleId);
+      if (appEl) appEl.dataset.mnav = '';
       render();
     });
     upgradeSelects(wrap);
@@ -221,18 +234,34 @@ function confirmAction(title, message, confirmLabel = t('common.delete')) {
   });
 }
 
-async function ensureBootstrapData() {
-  if (!authStore.isAuthenticated()) return;
+async function ensureBootstrapData(includeRefills = false) {
+  if (!authStore.isAuthenticated()) return null;
   try {
-    const [vRes, sRes] = await Promise.all([api.vehicles.list(), api.settings.get()]);
-    state.vehicles = vRes.vehicles || [];
-    if (sRes.settings) state.settings = { ...state.settings, ...sRes.settings };
-    if (!state.activeVehicleId || !state.vehicles.some((v) => v.vehicleId === state.activeVehicleId)) {
-      state.activeVehicleId = state.vehicles[0]?.vehicleId || '';
-      if (state.activeVehicleId) localStorage.setItem('activeVehicleId', state.activeVehicleId);
+    let res;
+    try {
+      res = await api.bootstrap.get(state.activeVehicleId, includeRefills);
+    } catch (err) {
+      if (!String(err.message || '').includes('(404)')) throw err;
+      const [vRes, sRes] = await Promise.all([api.vehicles.list(), api.settings.get()]);
+      res = { vehicles: vRes.vehicles || [], settings: sRes.settings };
     }
+    state.vehicles = res.vehicles || [];
+    if (res.settings) state.settings = { ...DEFAULT_SETTINGS, ...res.settings };
+    if (res.activeVehicleId) {
+      state.activeVehicleId = res.activeVehicleId;
+    } else if (!state.activeVehicleId || !state.vehicles.some((v) => v.vehicleId === state.activeVehicleId)) {
+      state.activeVehicleId = state.vehicles[0]?.vehicleId || '';
+    }
+    try {
+      localStorage.setItem('fuelsync_vehicles_cache', JSON.stringify(state.vehicles));
+      localStorage.setItem('fuelsync_settings_cache', JSON.stringify(state.settings));
+      if (state.activeVehicleId) localStorage.setItem('activeVehicleId', state.activeVehicleId);
+      else localStorage.removeItem('activeVehicleId');
+    } catch { /* ignore storage quota errors */ }
+    return res;
   } catch (err) {
     console.error('Bootstrap error:', err);
+    return null;
   }
 }
 
@@ -245,7 +274,7 @@ function renderLogin(errorMsg = '') {
     <section class="panel auth-panel">
       <div class="panel-h">
         <div class="auth-brand">
-          <div class="rail-logo">FS</div>
+          <div class="rail-logo"><i data-lucide="fuel"></i></div>
           <div class="rail-name">FUEL<span>//SYNC</span></div>
         </div>
         <div class="spacer"></div>
@@ -480,18 +509,32 @@ async function renderVehicles() {
 }
 
 // --- REFILLS ---
-async function renderRefills() {
+async function renderRefills(bootPromise = null, seq = renderSeq) {
   cleanupView();
   syncShellMeta('/refills', t('refills.title'));
 
+  let bootRes = null;
   if (!state.activeVehicleId) {
-    pageContent.innerHTML = `
-      <section class="panel">
-        <div class="panel-b"><div class="empty"><i data-lucide="car"></i><span>${esc(t('common.noVehicle'))}</span></div></div>
-      </section>
-    `;
-    icons(pageContent);
-    return;
+    if (bootPromise) {
+      pageContent.innerHTML = `
+        <section class="panel">
+          <div class="panel-b"><div class="empty"><i data-lucide="loader"></i><span>${esc(t('common.loading'))}</span></div></div>
+        </section>
+      `;
+      icons(pageContent);
+      bootRes = await bootPromise;
+      if (seq !== renderSeq) return;
+      syncShellMeta('/refills', t('refills.title'));
+    }
+    if (!state.activeVehicleId) {
+      pageContent.innerHTML = `
+        <section class="panel">
+          <div class="panel-b"><div class="empty"><i data-lucide="car"></i><span>${esc(t('common.noVehicle'))}</span></div></div>
+        </section>
+      `;
+      icons(pageContent);
+      return;
+    }
   }
 
   pageContent.innerHTML = `
@@ -740,7 +783,30 @@ async function renderRefills() {
     }
   });
 
-  await load(false);
+  if (bootPromise && !bootRes) {
+    bootRes = await bootPromise;
+    if (seq !== renderSeq) return;
+    syncShellMeta('/refills', t('refills.title'));
+    if (!state.activeVehicleId) {
+      pageContent.innerHTML = `
+        <section class="panel">
+          <div class="panel-b"><div class="empty"><i data-lucide="car"></i><span>${esc(t('common.noVehicle'))}</span></div></div>
+        </section>
+      `;
+      icons(pageContent);
+      return;
+    }
+  }
+
+  if (bootRes && Array.isArray(bootRes.refills) && bootRes.activeVehicleId === state.activeVehicleId) {
+    items = bootRes.refills;
+    nextToken = bootRes.nextToken || null;
+    moreBtn.hidden = !nextToken;
+    tbl.cache.clear();
+    tbl.setData(items);
+  } else {
+    await load(false);
+  }
 }
 
 // --- EXPENSES ---
@@ -800,8 +866,9 @@ async function renderExpenses() {
   upgradeSelects(pageContent);
 
   if (state.categories.length === 0) {
-    const cRes = await api.categories.list().catch(() => ({ categories: ['Service', 'Insurance', 'Maintenance', 'Other'] }));
-    state.categories = cRes.categories || [];
+    api.categories.list()
+      .then((cRes) => { state.categories = cRes.categories || []; })
+      .catch(() => { state.categories = ['Service', 'Insurance', 'Maintenance', 'Other']; });
   }
 
   let items = [];
@@ -890,6 +957,7 @@ async function renderExpenses() {
   const openExpenseDrawer = (ex = null) => {
     const cur = ex?.currency || state.settings.preferredCurrency || 'USD';
     const dt = ex?.timestamp ? new Date(ex.timestamp).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
+    const cats = state.categories.length ? state.categories : ['Service', 'Insurance', 'Maintenance', 'Other'];
     openDrawerForm(
       ex ? 'Edit Expense' : t('expenses.add'),
       `
@@ -897,7 +965,7 @@ async function renderExpenses() {
           <div class="field"><label for="e-date">Date</label><input id="e-date" class="inp mono" name="date" type="date" value="${dt}" required></div>
           <div class="field"><label for="e-cat">Category</label>
             <select id="e-cat" class="inp" name="category">
-              ${state.categories.map((c) => `<option value="${esc(c)}" ${ex?.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+              ${cats.map((c) => `<option value="${esc(c)}" ${ex?.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
             </select>
           </div>
           <div class="field"><label for="e-amt">Amount</label><input id="e-amt" class="inp mono" name="amount" type="number" step="0.01" value="${esc(ex?.amount || '')}" required></div>
@@ -961,7 +1029,7 @@ async function renderExpenses() {
 }
 
 // --- ANALYTICS ---
-async function renderAnalytics() {
+async function renderAnalytics(seq = renderSeq) {
   cleanupView();
   syncShellMeta('/analytics', t('analytics.title'));
 
@@ -982,10 +1050,10 @@ async function renderAnalytics() {
   `;
   icons(pageContent);
 
-  const [stats, charts] = await Promise.all([
-    api.statistics.get(state.activeVehicleId),
-    api.charts.get(state.activeVehicleId),
-  ]);
+  const res = await api.analytics.get(state.activeVehicleId);
+  if (seq !== renderSeq) return;
+  const stats = res.statistics || {};
+  const charts = res.charts || {};
 
   const u = unitLabels();
   const effAvg = stats.efficiency?.average ? `${stats.efficiency.average.toFixed(2)}` : '—';
@@ -1342,6 +1410,7 @@ let bootstrapped = false;
 bindShellOnce();
 
 async function render() {
+  const seq = ++renderSeq;
   const route = getRoute();
   if (route === '/auth/callback') return renderAuthCallback();
 
@@ -1356,17 +1425,35 @@ async function render() {
 
   if (route === '/login' || route === '/register') return renderLogin();
 
+  let bootPromise = null;
   if (!bootstrapped) {
     bootstrapped = true;
-    await ensureBootstrapData();
+    const isRefillsRoute = route === '/' || route === '/refills';
+    bootPromise = ensureBootstrapData(isRefillsRoute);
+    if (!isRefillsRoute) {
+      const prevVehicleId = state.activeVehicleId;
+      bootPromise.then((res) => {
+        if (!res || seq !== renderSeq) return;
+        const labelMap = {
+          '/vehicles': t('vehicles.title'),
+          '/expenses': t('expenses.title'),
+          '/analytics': t('analytics.title'),
+          '/reminders': t('reminders.title'),
+          '/settings': t('settings.title'),
+        };
+        syncShellMeta(route, labelMap[route] || t('refills.title'));
+        if (route === '/vehicles') activeTable?.setData(state.vehicles);
+        else if (!prevVehicleId && state.activeVehicleId) render();
+      });
+    }
   }
 
   if (route === '/vehicles') return renderVehicles();
   if (route === '/expenses') return renderExpenses();
-  if (route === '/analytics') return renderAnalytics();
+  if (route === '/analytics') return renderAnalytics(seq);
   if (route === '/reminders') return renderReminders();
   if (route === '/settings') return renderSettings();
-  return renderRefills();
+  return renderRefills(bootPromise, seq);
 }
 
 render();
