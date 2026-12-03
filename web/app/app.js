@@ -84,6 +84,79 @@ function unitLabels() {
   return { dist: imp ? 'mi' : 'km', vol: imp ? 'gal' : 'L', eff: imp ? 'MPG' : 'km/L' };
 }
 
+function buildSuggestionList(entries) {
+  const map = new Map();
+  for (const entry of entries) {
+    const raw = typeof entry === 'string' ? entry : entry?.text;
+    const text = typeof raw === 'string' ? raw.trim() : '';
+    if (!text) continue;
+    const ts = typeof entry === 'object' && entry !== null ? Number(entry.ts || 0) : 0;
+    const key = text.toLowerCase();
+    const cur = map.get(key);
+    if (!cur) {
+      map.set(key, { text, count: 1, lastTs: ts });
+    } else {
+      cur.count += 1;
+      if (ts >= cur.lastTs) {
+        cur.text = text;
+        cur.lastTs = ts;
+      }
+    }
+  }
+  return [...map.values()]
+    .sort((a, b) => (b.count - a.count) || (b.lastTs - a.lastTs) || a.text.localeCompare(b.text))
+    .map((x) => x.text);
+}
+
+function formatReminderThreshold(r) {
+  const parts = [];
+  if (r.distanceInterval > 0) parts.push(`${fmt.int(r.distanceInterval)} ${r.unit || unitLabels().dist}`);
+  if (r.monthsInterval > 0) parts.push(`${fmt.int(r.monthsInterval)} mo`);
+  if (parts.length) return parts.join(' / ');
+  if (r.threshold != null) return `${r.threshold}${r.unit ? ` ${r.unit}` : ''}`;
+  return '—';
+}
+
+function computeReminderStatus(r, currentOdo, todayMs = Date.now()) {
+  const checks = [];
+  const uDist = r.unit || unitLabels().dist;
+
+  if (r.distanceInterval > 0 && r.lastOdometer != null && currentOdo != null) {
+    const remDist = (Number(r.lastOdometer) + Number(r.distanceInterval)) - Number(currentOdo);
+    const sev = remDist <= 0 ? 2 : remDist <= Number(r.distanceInterval) * 0.1 ? 1 : 0;
+    const txt = remDist <= 0 ? `${fmt.int(Math.abs(remDist))} ${uDist} over` : `${fmt.int(remDist)} ${uDist} left`;
+    checks.push({ sev, txt });
+  }
+
+  if (r.monthsInterval > 0) {
+    const baseStr = r.lastDate || r.createdAt;
+    const baseDate = baseStr ? new Date(baseStr) : null;
+    if (baseDate && !Number.isNaN(baseDate.getTime())) {
+      const dueDate = new Date(baseDate.getTime());
+      dueDate.setMonth(dueDate.getMonth() + Number(r.monthsInterval));
+      const remDays = Math.ceil((dueDate.getTime() - todayMs) / 86400000);
+      const sev = remDays <= 0 ? 2 : remDays <= 14 ? 1 : 0;
+      const txt = remDays <= 0 ? `${Math.abs(remDays)}d over` : `${remDays}d left`;
+      checks.push({ sev, txt });
+    }
+  }
+
+  if (!checks.length) {
+    return {
+      label: r.distanceInterval || r.monthsInterval ? 'Pending' : 'Legacy',
+      cls: 'b-mu',
+      detail: '',
+      rank: 3,
+    };
+  }
+
+  const maxSev = Math.max(...checks.map((c) => c.sev));
+  const detail = checks.map((c) => c.txt).join(' · ');
+  if (maxSev === 2) return { label: 'Overdue', cls: 'b-er', detail, rank: 0 };
+  if (maxSev === 1) return { label: 'Due soon', cls: 'b-wn', detail, rank: 1 };
+  return { label: 'OK', cls: 'b-ok', detail, rank: 2 };
+}
+
 function cleanupView() {
   if (activeTable) {
     activeTable.hideStyle?.remove();
@@ -970,6 +1043,10 @@ async function renderExpenses(seq = renderSeq) {
     const cur = ex?.currency || state.settings.preferredCurrency || 'USD';
     const dt = ex?.timestamp ? new Date(ex.timestamp).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
     const cats = state.categories.length ? state.categories : ['Service', 'Insurance', 'Maintenance', 'Other'];
+    const suggestions = buildSuggestionList(items.map((x) => ({
+      text: x.description,
+      ts: x.timestamp || Date.parse(x.createdAt || '') || 0,
+    })));
     openDrawerForm(
       ex ? 'Edit Expense' : t('expenses.add'),
       `
@@ -988,7 +1065,13 @@ async function renderExpenses(seq = renderSeq) {
           </div>
           <div class="field"><label for="e-odo">Odometer (${unitLabels().dist})</label><input id="e-odo" class="inp mono" name="odometer" type="number" value="${esc(ex?.odometer || '')}" required></div>
         </div>
-        <div class="field"><label for="e-desc">Description</label><input id="e-desc" class="inp" name="description" value="${esc(ex?.description || '')}"></div>
+        <div class="field">
+          <label for="e-desc">Description</label>
+          <input id="e-desc" class="inp" name="description" list="expense-desc-list" autocomplete="off" value="${esc(ex?.description || '')}">
+          <datalist id="expense-desc-list">
+            ${suggestions.map((s) => `<option value="${esc(s)}"></option>`).join('')}
+          </datalist>
+        </div>
         <label class="check"><input type="checkbox" class="cb" name="taxDeductible" ${ex?.taxDeductible ? 'checked' : ''}> Tax deductible</label>
       `,
       async (fd) => {
@@ -1041,6 +1124,8 @@ async function renderExpenses(seq = renderSeq) {
 }
 
 // --- ANALYTICS ---
+const RANGE_LABELS = { '30d': 'LAST 30 DAYS', '90d': 'LAST 90 DAYS', '1y': 'LAST 12 MONTHS', 'all': 'LIFETIME' };
+
 async function renderAnalytics(seq = renderSeq) {
   cleanupView();
   syncShellMeta('/analytics', t('analytics.title'));
@@ -1055,123 +1140,157 @@ async function renderAnalytics(seq = renderSeq) {
     return;
   }
 
+  let activeRange = 'all';
+  let fetchSeq = 0;
+
   pageContent.innerHTML = `
-    <section class="panel">
-      <div class="panel-b"><div class="empty"><i data-lucide="loader"></i><span>${esc(t('common.loading'))}</span></div></div>
-    </section>
+    <div class="toolbar analytics-bar">
+      <div class="panel-t"><i data-lucide="bar-chart-3"></i> ${esc(t('analytics.title'))}</div>
+      <div class="spacer"></div>
+      <div class="seg seg-sm" data-seg id="analytics-range-seg" role="group" aria-label="Timeframe">
+        <button type="button" value="30d" aria-pressed="false">30D</button>
+        <button type="button" value="90d" aria-pressed="false">90D</button>
+        <button type="button" value="1y" aria-pressed="false">1Y</button>
+        <button type="button" value="all" aria-pressed="true">All</button>
+      </div>
+    </div>
+    <div id="analytics-body" class="analytics-body"></div>
   `;
   icons(pageContent);
 
-  const res = await api.analytics.get(state.activeVehicleId);
-  if (seq !== renderSeq) return;
-  const stats = res.statistics || {};
-  const charts = res.charts || {};
+  const bodyEl = $('#analytics-body', pageContent);
 
-  const u = unitLabels();
-  const effAvg = stats.efficiency?.average ? `${stats.efficiency.average.toFixed(2)}` : '—';
-  const effCur = stats.efficiency?.current ? `${stats.efficiency.current.toFixed(2)}` : '—';
+  const loadRange = async (range) => {
+    const myFetch = ++fetchSeq;
+    bodyEl.innerHTML = `
+      <section class="panel">
+        <div class="panel-b"><div class="empty"><i data-lucide="loader"></i><span>${esc(t('common.loading'))}</span></div></div>
+      </section>
+    `;
+    icons(bodyEl);
 
-  pageContent.innerHTML = `
-    <section class="kpis" aria-label="Vehicle Metrics">
-      <div class="tile">
-        <div class="tile-k"><i data-lucide="dollar-sign"></i> Total All Costs</div>
-        <div class="tile-v">$${fmt.n(stats.totals?.allCosts || 0, 2)}<small>USD</small></div>
-        <div class="tile-f"><span class="t-meta mono">LIFETIME</span></div>
-      </div>
-      <div class="tile">
-        <div class="tile-k"><i data-lucide="fuel"></i> Total Fuel</div>
-        <div class="tile-v">$${fmt.n(stats.refills?.totalCost || 0, 2)}<small>USD</small></div>
-        <div class="tile-f"><span class="badge b-ac">${fmt.int(stats.refills?.count || 0)} refills</span></div>
-      </div>
-      <div class="tile">
-        <div class="tile-k"><i data-lucide="receipt"></i> Total Expenses</div>
-        <div class="tile-v">$${fmt.n(stats.expenses?.totalCost || 0, 2)}<small>USD</small></div>
-        <div class="tile-f"><span class="badge b-vi">${fmt.int(stats.expenses?.count || 0)} entries</span></div>
-      </div>
-      <div class="tile">
-        <div class="tile-k"><i data-lucide="droplet"></i> Total Volume</div>
-        <div class="tile-v">${fmt.n(stats.refills?.totalVolume || 0, 1)}<small>${esc(u.vol)}</small></div>
-        <div class="tile-f"><span class="t-meta mono">CONSUMED</span></div>
-      </div>
-      <div class="tile">
-        <div class="tile-k"><i data-lucide="gauge"></i> Avg Efficiency</div>
-        <div class="tile-v">${effAvg}<small>${esc(u.eff)}</small></div>
-        <div class="tile-f"><span class="t-meta mono">MEAN</span></div>
-      </div>
-      <div class="tile">
-        <div class="tile-k"><i data-lucide="activity"></i> Current Efficiency</div>
-        <div class="tile-v">${effCur}<small>${esc(u.eff)}</small></div>
-        <div class="tile-f"><span class="status"><span class="dot ok"></span>LATEST</span></div>
-      </div>
-    </section>
+    const res = await api.analytics.get(state.activeVehicleId, range);
+    if (seq !== renderSeq || myFetch !== fetchSeq) return;
+    const stats = res.statistics || {};
+    const charts = res.charts || {};
 
-    <section class="charts-grid">
-      <article class="panel">
-        <div class="panel-h">
-          <div class="panel-t"><i data-lucide="trending-up"></i> Monthly Costs (USD)</div>
-        </div>
-        <div class="panel-b">
-          <div id="chart-costs" class="chart-box"></div>
-        </div>
-      </article>
-      <article class="panel">
-        <div class="panel-h">
-          <div class="panel-t"><i data-lucide="fuel"></i> Monthly Fuel Volume (${esc(u.vol)})</div>
-        </div>
-        <div class="panel-b">
-          <div id="chart-volume" class="chart-box"></div>
-        </div>
-      </article>
-      <article class="panel">
-        <div class="panel-h">
-          <div class="panel-t"><i data-lucide="gauge"></i> Efficiency Trend (${esc(u.eff)})</div>
-        </div>
-        <div class="panel-b">
-          <div id="chart-eff" class="chart-box"></div>
-        </div>
-      </article>
-    </section>
-  `;
-  icons(pageContent);
+    const u = unitLabels();
+    const effAvg = stats.efficiency?.average ? `${stats.efficiency.average.toFixed(2)}` : '—';
+    const effCur = stats.efficiency?.current ? `${stats.efficiency.current.toFixed(2)}` : '—';
+    const rangeMeta = RANGE_LABELS[range] || 'LIFETIME';
+    const bucketWord = range === '30d' ? 'Daily' : 'Monthly';
 
-  const mountChart = (sel, labels, series, valueFmt) => {
-    const host = $(sel, pageContent);
-    const hasData = labels.length > 0 && series.some((s) => s.values && s.values.length > 0);
-    if (!hasData) {
-      host.innerHTML = '<div class="empty"><i data-lucide="bar-chart-2"></i><span>Not enough data yet.</span></div>';
-      icons(host);
-      return;
-    }
-    new Chart(host, {
-      series,
-      fmt: valueFmt,
-      label: (i) => labels[i] || `#${i + 1}`,
-    });
+    bodyEl.innerHTML = `
+      <section class="kpis" aria-label="Vehicle Metrics">
+        <div class="tile">
+          <div class="tile-k"><i data-lucide="dollar-sign"></i> Total All Costs</div>
+          <div class="tile-v">$${fmt.n(stats.totals?.allCosts || 0, 2)}<small>USD</small></div>
+          <div class="tile-f"><span class="t-meta mono">${rangeMeta}</span></div>
+        </div>
+        <div class="tile">
+          <div class="tile-k"><i data-lucide="fuel"></i> Total Fuel</div>
+          <div class="tile-v">$${fmt.n(stats.refills?.totalCost || 0, 2)}<small>USD</small></div>
+          <div class="tile-f"><span class="badge b-ac">${fmt.int(stats.refills?.count || 0)} refills</span></div>
+        </div>
+        <div class="tile">
+          <div class="tile-k"><i data-lucide="receipt"></i> Total Expenses</div>
+          <div class="tile-v">$${fmt.n(stats.expenses?.totalCost || 0, 2)}<small>USD</small></div>
+          <div class="tile-f"><span class="badge b-vi">${fmt.int(stats.expenses?.count || 0)} entries</span></div>
+        </div>
+        <div class="tile">
+          <div class="tile-k"><i data-lucide="droplet"></i> Total Volume</div>
+          <div class="tile-v">${fmt.n(stats.refills?.totalVolume || 0, 1)}<small>${esc(u.vol)}</small></div>
+          <div class="tile-f"><span class="t-meta mono">CONSUMED</span></div>
+        </div>
+        <div class="tile">
+          <div class="tile-k"><i data-lucide="gauge"></i> Avg Efficiency</div>
+          <div class="tile-v">${effAvg}<small>${esc(u.eff)}</small></div>
+          <div class="tile-f"><span class="t-meta mono">MEAN</span></div>
+        </div>
+        <div class="tile">
+          <div class="tile-k"><i data-lucide="activity"></i> Current Efficiency</div>
+          <div class="tile-v">${effCur}<small>${esc(u.eff)}</small></div>
+          <div class="tile-f"><span class="status"><span class="dot ok"></span>LATEST</span></div>
+        </div>
+      </section>
+
+      <section class="charts-grid">
+        <article class="panel">
+          <div class="panel-h">
+            <div class="panel-t"><i data-lucide="trending-up"></i> ${bucketWord} Costs (USD)</div>
+          </div>
+          <div class="panel-b">
+            <div id="chart-costs" class="chart-box"></div>
+          </div>
+        </article>
+        <article class="panel">
+          <div class="panel-h">
+            <div class="panel-t"><i data-lucide="fuel"></i> ${bucketWord} Fuel Volume (${esc(u.vol)})</div>
+          </div>
+          <div class="panel-b">
+            <div id="chart-volume" class="chart-box"></div>
+          </div>
+        </article>
+        <article class="panel">
+          <div class="panel-h">
+            <div class="panel-t"><i data-lucide="gauge"></i> Efficiency Trend (${esc(u.eff)})</div>
+          </div>
+          <div class="panel-b">
+            <div id="chart-eff" class="chart-box"></div>
+          </div>
+        </article>
+      </section>
+    `;
+    icons(bodyEl);
+
+    const mountChart = (sel, labels, series, valueFmt) => {
+      const host = $(sel, bodyEl);
+      const hasData = labels.length > 0 && series.some((s) => s.values && s.values.length > 0);
+      if (!hasData) {
+        host.innerHTML = '<div class="empty"><i data-lucide="bar-chart-2"></i><span>Not enough data yet.</span></div>';
+        icons(host);
+        return;
+      }
+      new Chart(host, {
+        series,
+        fmt: valueFmt,
+        label: (i) => labels[i] || `#${i + 1}`,
+      });
+    };
+
+    mountChart(
+      '#chart-costs',
+      charts.costs?.labels || [],
+      [
+        { name: 'Fuel', color: 'var(--ac)', values: charts.costs?.fuel || [] },
+        { name: 'Expenses', color: 'var(--wn)', values: charts.costs?.expenses || [] },
+      ],
+      (v) => fmt.money(v, 2)
+    );
+
+    mountChart(
+      '#chart-volume',
+      charts.fuelConsumption?.labels || [],
+      [{ name: 'Volume', color: 'var(--ok)', values: charts.fuelConsumption?.data || [] }],
+      (v) => `${fmt.n(v, 1)} ${u.vol}`
+    );
+
+    mountChart(
+      '#chart-eff',
+      charts.efficiency?.labels || [],
+      [{ name: 'Efficiency', color: 'var(--vi)', values: charts.efficiency?.data || [] }],
+      (v) => `${fmt.n(v, 2)} ${u.eff}`
+    );
   };
 
-  mountChart(
-    '#chart-costs',
-    charts.costs?.labels || [],
-    [
-      { name: 'Fuel', color: 'var(--ac)', values: charts.costs?.fuel || [] },
-      { name: 'Expenses', color: 'var(--wn)', values: charts.costs?.expenses || [] },
-    ],
-    (v) => fmt.money(v, 2)
-  );
+  $('#analytics-range-seg', pageContent).addEventListener('seg', (e) => {
+    const nextRange = e.detail;
+    if (!nextRange || nextRange === activeRange) return;
+    activeRange = nextRange;
+    loadRange(activeRange);
+  });
 
-  mountChart(
-    '#chart-volume',
-    charts.fuelConsumption?.labels || [],
-    [{ name: 'Volume', color: 'var(--ok)', values: charts.fuelConsumption?.data || [] }],
-    (v) => `${fmt.n(v, 1)} ${u.vol}`
-  );
-
-  mountChart(
-    '#chart-eff',
-    charts.efficiency?.labels || [],
-    [{ name: 'Efficiency', color: 'var(--vi)', values: charts.efficiency?.data || [] }],
-    (v) => `${fmt.n(v, 2)} ${u.eff}`
-  );
+  await loadRange(activeRange);
 }
 
 // --- REMINDERS ---
@@ -1218,6 +1337,11 @@ async function renderReminders(seq = renderSeq) {
   icons(pageContent);
   upgradeSelects(pageContent);
 
+  let reminders = [];
+  let expenseItems = [];
+  const activeVeh = () => state.vehicles.find((v) => v.vehicleId === state.activeVehicleId);
+  const statusFor = (r) => computeReminderStatus(r, activeVeh()?.odometer ?? null);
+
   const cols = [
     {
       key: 'title',
@@ -1231,15 +1355,29 @@ async function renderReminders(seq = renderSeq) {
       label: 'Type',
       card: 'badge',
       filter: 'select',
-      render: (r) => `<span class="badge b-wn">${esc(r.type)}</span>`,
+      render: (r) => `<span class="badge ${r.type === 'dual' ? 'b-vi' : 'b-wn'}">${esc(r.type)}</span>`,
     },
     {
       key: 'threshold',
-      label: 'Threshold',
+      label: 'Interval',
       align: 'r',
       type: 'num',
       mono: true,
-      render: (r) => `${esc(r.threshold)} ${esc(r.unit)}`,
+      sv: (r) => r.distanceInterval ?? r.monthsInterval ?? r.threshold ?? 0,
+      render: (r) => esc(formatReminderThreshold(r)),
+    },
+    {
+      key: 'status',
+      label: 'Status',
+      card: 'badge',
+      filter: 'select',
+      options: ['Overdue', 'Due soon', 'OK', 'Pending', 'Legacy'],
+      fv: (r) => statusFor(r).label,
+      sv: (r) => statusFor(r).rank,
+      render: (r) => {
+        const st = statusFor(r);
+        return `<span class="badge ${st.cls}">${esc(st.label)}</span>${st.detail ? `<span class="t-meta mono" style="margin-left:6px">${esc(st.detail)}</span>` : ''}`;
+      },
     },
     {
       key: 'createdAt',
@@ -1271,13 +1409,32 @@ async function renderReminders(seq = renderSeq) {
 
   const load = async () => {
     const vid = state.activeVehicleId;
-    const res = await api.reminders.list();
+    const [remRes, expRes] = await Promise.all([
+      api.reminders.list(),
+      api.expenses.list(vid).catch(() => ({ expenses: [] })),
+    ]);
     if (seq !== renderSeq) return;
+    reminders = (remRes.reminders || []).filter((r) => r.vehicleId === vid);
+    expenseItems = expRes.expenses || [];
     tbl.cache.clear();
-    tbl.setData((res.reminders || []).filter((r) => r.vehicleId === vid));
+    tbl.setData(reminders);
   };
 
   $('#add-rem-btn', pageContent).addEventListener('click', () => {
+    const u = unitLabels();
+    const vehOdo = activeVeh()?.odometer;
+    const today = new Date().toISOString().slice(0, 10);
+    const titleSuggestions = buildSuggestionList([
+      ...expenseItems.map((x) => ({
+        text: x.description,
+        ts: x.timestamp || Date.parse(x.createdAt || '') || 0,
+      })),
+      ...reminders.map((r) => ({
+        text: r.title,
+        ts: Date.parse(r.createdAt || '') || 0,
+      })),
+    ]);
+
     openDrawerForm(
       t('reminders.add'),
       `
@@ -1286,25 +1443,40 @@ async function renderReminders(seq = renderSeq) {
             ${state.vehicles.map((v) => `<option value="${esc(v.vehicleId)}" ${v.vehicleId === state.activeVehicleId ? 'selected' : ''}>${esc(v.make)} ${esc(v.model)}</option>`).join('')}
           </select>
         </div>
-        <div class="field"><label for="rem-title">Title</label><input id="rem-title" class="inp" name="title" placeholder="Oil change" required></div>
+        <div class="field">
+          <label for="rem-title">Title</label>
+          <input id="rem-title" class="inp" name="title" list="reminder-title-list" autocomplete="off" placeholder="Oil change" required>
+          <datalist id="reminder-title-list">
+            ${titleSuggestions.map((s) => `<option value="${esc(s)}"></option>`).join('')}
+          </datalist>
+        </div>
         <div class="form-grid">
-          <div class="field"><label for="rem-type">Type</label>
-            <select id="rem-type" class="inp" name="type">
-              <option value="odometer">Odometer</option>
-              <option value="date">Days</option>
-            </select>
-          </div>
-          <div class="field"><label for="rem-thr">Threshold</label><input id="rem-thr" class="inp mono" name="threshold" type="number" required></div>
-          <div class="field"><label for="rem-unit">Unit</label><input id="rem-unit" class="inp" name="unit" value="${unitLabels().dist}" required></div>
+          <div class="field"><label for="rem-dist">Distance interval (${esc(u.dist)})</label><input id="rem-dist" class="inp mono" name="distanceInterval" type="number" min="1" step="1" placeholder="e.g. 5000"></div>
+          <div class="field"><label for="rem-mo">Time interval (months)</label><input id="rem-mo" class="inp mono" name="monthsInterval" type="number" min="1" step="1" placeholder="e.g. 6"></div>
+          <div class="field"><label for="rem-odo">Last odometer (${esc(u.dist)})</label><input id="rem-odo" class="inp mono" name="lastOdometer" type="number" min="0" step="1" value="${vehOdo != null ? esc(vehOdo) : ''}"></div>
+          <div class="field"><label for="rem-date">Last service date</label><input id="rem-date" class="inp mono" name="lastDate" type="date" value="${today}"></div>
         </div>
       `,
       async (fd) => {
+        const distRaw = fd.get('distanceInterval')?.trim();
+        const moRaw = fd.get('monthsInterval')?.trim();
+        const distanceInterval = distRaw ? Number(distRaw) : undefined;
+        const monthsInterval = moRaw ? Number(moRaw) : undefined;
+
+        if (!(distanceInterval > 0) && !(monthsInterval > 0)) {
+          throw new Error('Enter a positive distance interval or time interval in months');
+        }
+
+        const odoRaw = fd.get('lastOdometer')?.trim();
+        const dateRaw = fd.get('lastDate')?.trim();
         await api.reminders.create({
           vehicleId: fd.get('vehicleId'),
           title: fd.get('title').trim(),
-          type: fd.get('type'),
-          threshold: Number(fd.get('threshold')),
-          unit: fd.get('unit').trim(),
+          ...(distanceInterval > 0 ? { distanceInterval } : {}),
+          ...(monthsInterval > 0 ? { monthsInterval } : {}),
+          ...(odoRaw !== '' && odoRaw != null ? { lastOdometer: Number(odoRaw) } : {}),
+          ...(dateRaw ? { lastDate: dateRaw } : {}),
+          unit: u.dist,
         });
         toast('Reminder created', 'ok');
         await load();

@@ -183,7 +183,20 @@ async function listRefills(vehicleId, limit = 50, nextTokenIn) {
   return { refills: res.Items || [], nextToken };
 }
 
-function buildStatistics(refills, expenses) {
+const RANGE_DAYS = { '30d': 30, '90d': 90, '1y': 365 };
+
+export function parseAnalyticsRange(raw) {
+  return raw === '30d' || raw === '90d' || raw === '1y' || raw === 'all' ? raw : 'all';
+}
+
+export function filterByRange(items, range, nowMs = Date.now()) {
+  const days = RANGE_DAYS[range];
+  if (!days) return items;
+  const cutoffMs = nowMs - days * 86400000;
+  return items.filter((it) => Number(it.timestamp || 0) >= cutoffMs);
+}
+
+export function buildStatistics(refills, expenses) {
   const totalFuelCost = refills.reduce((s, r) => s + (r.baseAmount || r.totalCost || 0), 0);
   const totalExpenseCost = expenses.reduce((s, e) => s + (e.baseAmount || e.amount || 0), 0);
   const totalVolume = refills.reduce((s, r) => s + (r.volume || 0), 0);
@@ -205,32 +218,104 @@ function buildStatistics(refills, expenses) {
   };
 }
 
-function buildCharts(refills, expenses) {
-  const monthly = {};
+export function buildCharts(refills, expenses, range = 'all') {
+  const buckets = {};
   const efficiency = calculateEfficiency(refills);
+  const daily = range === '30d';
+  const bucketKey = (ts) => {
+    const d = new Date(ts);
+    const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    return daily ? `${ym}-${String(d.getDate()).padStart(2, '0')}` : ym;
+  };
   for (const r of refills) {
-    const d = new Date(r.timestamp);
-    const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-    if (!monthly[k]) monthly[k] = { fuel: 0, expenses: 0, volume: 0 };
-    monthly[k].fuel += r.baseAmount || r.totalCost || 0;
-    monthly[k].volume += r.volume || 0;
+    const k = bucketKey(r.timestamp);
+    if (!buckets[k]) buckets[k] = { fuel: 0, expenses: 0, volume: 0 };
+    buckets[k].fuel += r.baseAmount || r.totalCost || 0;
+    buckets[k].volume += r.volume || 0;
   }
   for (const e of expenses) {
-    const d = new Date(e.timestamp);
-    const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-    if (!monthly[k]) monthly[k] = { fuel: 0, expenses: 0, volume: 0 };
-    monthly[k].expenses += e.baseAmount || e.amount || 0;
+    const k = bucketKey(e.timestamp);
+    if (!buckets[k]) buckets[k] = { fuel: 0, expenses: 0, volume: 0 };
+    buckets[k].expenses += e.baseAmount || e.amount || 0;
   }
-  const sorted = Object.keys(monthly).sort();
+  const sorted = Object.keys(buckets).sort();
   const labels = sorted.map((k) => {
-    const [y, mo] = k.split('-');
-    return new Date(parseInt(y, 10), parseInt(mo, 10) - 1).toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+    const [y, mo, day] = k.split('-');
+    if (daily) {
+      return new Date(parseInt(y, 10), parseInt(mo, 10) - 1, parseInt(day, 10))
+        .toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    }
+    return new Date(parseInt(y, 10), parseInt(mo, 10) - 1)
+      .toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
   });
   return {
-    fuelConsumption: { labels, data: sorted.map((k) => monthly[k].volume) },
-    costs: { labels, fuel: sorted.map((k) => monthly[k].fuel), expenses: sorted.map((k) => monthly[k].expenses) },
-    efficiency: { labels: labels.slice(-efficiency.trend.length), data: efficiency.trend }
+    fuelConsumption: { labels, data: sorted.map((k) => buckets[k].volume) },
+    costs: { labels, fuel: sorted.map((k) => buckets[k].fuel), expenses: sorted.map((k) => buckets[k].expenses) },
+    efficiency: {
+      labels: efficiency.trend.length ? labels.slice(-efficiency.trend.length) : [],
+      data: efficiency.trend
+    }
   };
+}
+
+const toPosNum = (v) => {
+  if (v === undefined || v === null || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : null;
+};
+
+const toNonNegNum = (v) => {
+  if (v === undefined || v === null || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+};
+
+export function normalizeReminderPayload(body = {}) {
+  const vehicleId = typeof body.vehicleId === 'string' ? body.vehicleId.trim() : '';
+  const title = typeof body.title === 'string' ? body.title.trim() : '';
+  if (!vehicleId || !title) {
+    return { error: 'vehicleId and title are required' };
+  }
+
+  const distanceInterval = toPosNum(body.distanceInterval);
+  const monthsInterval = toPosNum(body.monthsInterval);
+  const lastOdometer = toNonNegNum(body.lastOdometer);
+  const lastDate = (typeof body.lastDate === 'string' && body.lastDate.trim() && !Number.isNaN(Date.parse(body.lastDate)))
+    ? new Date(body.lastDate).toISOString().slice(0, 10)
+    : null;
+  const unit = typeof body.unit === 'string' && body.unit.trim() ? body.unit.trim() : null;
+
+  if (distanceInterval !== null || monthsInterval !== null) {
+    const type = distanceInterval !== null && monthsInterval !== null
+      ? 'dual'
+      : distanceInterval !== null
+        ? 'odometer'
+        : 'date';
+    return {
+      vehicleId,
+      title,
+      type,
+      ...(distanceInterval !== null ? { distanceInterval } : {}),
+      ...(monthsInterval !== null ? { monthsInterval } : {}),
+      ...(lastOdometer !== null ? { lastOdometer } : {}),
+      ...(lastDate !== null ? { lastDate } : {}),
+      unit: unit || (distanceInterval !== null ? 'km' : 'months')
+    };
+  }
+
+  const legacyType = typeof body.type === 'string' ? body.type.trim() : '';
+  const legacyThreshold = toPosNum(body.threshold);
+  if (legacyType && legacyThreshold !== null && unit) {
+    return {
+      vehicleId,
+      title,
+      type: legacyType,
+      threshold: legacyThreshold,
+      unit
+    };
+  }
+
+  return { error: 'Provide a positive distanceInterval, monthsInterval, or legacy type/threshold/unit' };
 }
 
 export const handler = async (event) => {
@@ -623,33 +708,42 @@ export const handler = async (event) => {
     // /vehicles/:id/statistics
     if ((m = path.match(/^\/vehicles\/([^/]+)\/statistics$/)) && method === 'GET') {
       const vehicleId = m[1];
-      const [refills, expenses] = await Promise.all([
+      const range = parseAnalyticsRange(event.queryStringParameters?.range);
+      const [allRefills, allExpenses] = await Promise.all([
         queryAll({ TableName: TABLE_NAME, KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)', ExpressionAttributeValues: { ':pk': `VEHICLE#${vehicleId}`, ':sk': 'REFILL#' } }),
         queryAll({ TableName: TABLE_NAME, KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)', ExpressionAttributeValues: { ':pk': `VEHICLE#${vehicleId}`, ':sk': 'EXPENSE#' } })
       ]);
+      const refills = filterByRange(allRefills, range);
+      const expenses = filterByRange(allExpenses, range);
       return json(200, buildStatistics(refills, expenses));
     }
 
     // /vehicles/:id/charts
     if ((m = path.match(/^\/vehicles\/([^/]+)\/charts$/)) && method === 'GET') {
       const vehicleId = m[1];
-      const [refills, expenses] = await Promise.all([
+      const range = parseAnalyticsRange(event.queryStringParameters?.range);
+      const [allRefills, allExpenses] = await Promise.all([
         queryAll({ TableName: TABLE_NAME, KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)', ExpressionAttributeValues: { ':pk': `VEHICLE#${vehicleId}`, ':sk': 'REFILL#' }, ScanIndexForward: false }),
         queryAll({ TableName: TABLE_NAME, KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)', ExpressionAttributeValues: { ':pk': `VEHICLE#${vehicleId}`, ':sk': 'EXPENSE#' }, ScanIndexForward: false })
       ]);
-      return json(200, buildCharts(refills, expenses));
+      const refills = filterByRange(allRefills, range);
+      const expenses = filterByRange(allExpenses, range);
+      return json(200, buildCharts(refills, expenses, range));
     }
 
     // /vehicles/:id/analytics (combined statistics + charts in a single query pass)
     if ((m = path.match(/^\/vehicles\/([^/]+)\/analytics$/)) && method === 'GET') {
       const vehicleId = m[1];
-      const [refills, expenses] = await Promise.all([
+      const range = parseAnalyticsRange(event.queryStringParameters?.range);
+      const [allRefills, allExpenses] = await Promise.all([
         queryAll({ TableName: TABLE_NAME, KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)', ExpressionAttributeValues: { ':pk': `VEHICLE#${vehicleId}`, ':sk': 'REFILL#' }, ScanIndexForward: false }),
         queryAll({ TableName: TABLE_NAME, KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)', ExpressionAttributeValues: { ':pk': `VEHICLE#${vehicleId}`, ':sk': 'EXPENSE#' }, ScanIndexForward: false })
       ]);
+      const refills = filterByRange(allRefills, range);
+      const expenses = filterByRange(allExpenses, range);
       return json(200, {
         statistics: buildStatistics(refills, expenses),
-        charts: buildCharts(refills, expenses)
+        charts: buildCharts(refills, expenses, range)
       });
     }
 
@@ -719,21 +813,17 @@ export const handler = async (event) => {
         return json(200, { reminders: res.Items || [] });
       }
       if (method === 'POST') {
-        const { vehicleId, title, type, threshold, unit } = parseBody(event);
-        if (!vehicleId || !title || !type || !threshold || !unit) {
-          return json(400, { error: 'Missing required fields' });
+        const normalized = normalizeReminderPayload(parseBody(event));
+        if (normalized.error) {
+          return json(400, { error: normalized.error });
         }
         const reminderId = `reminder_${Date.now()}`;
         const reminder = {
           PK: `USER#${userId}`,
           SK: `REMINDER#${reminderId}`,
           reminderId,
-          vehicleId,
           userId,
-          title,
-          type,
-          threshold: Number(threshold),
-          unit,
+          ...normalized,
           createdAt: new Date().toISOString()
         };
         await ddb.send(new PutCommand({ TableName: TABLE_NAME, Item: reminder }));

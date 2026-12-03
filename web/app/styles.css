@@ -50,6 +50,18 @@
   gap: 8px;
 }
 
+.analytics-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.analytics-bar {
+  background: var(--bg-1);
+  border: 1px solid var(--ln);
+  border-radius: var(--r);
+}
+
 .chart-box {
   height: 180px;
 }

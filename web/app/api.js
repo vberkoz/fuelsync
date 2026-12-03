@@ -216,13 +216,22 @@ export const api = {
     delete: (vehicleId, expenseId) => request(`/vehicles/${vehicleId}/expenses/${expenseId}`, { method: 'DELETE' })
   },
   statistics: {
-    get: (vehicleId) => request(`/vehicles/${vehicleId}/statistics`)
+    get: (vehicleId, range = 'all') => {
+      const qs = range && range !== 'all' ? `?range=${encodeURIComponent(range)}` : '';
+      return request(`/vehicles/${vehicleId}/statistics${qs}`);
+    }
   },
   charts: {
-    get: (vehicleId) => request(`/vehicles/${vehicleId}/charts`)
+    get: (vehicleId, range = 'all') => {
+      const qs = range && range !== 'all' ? `?range=${encodeURIComponent(range)}` : '';
+      return request(`/vehicles/${vehicleId}/charts${qs}`);
+    }
   },
   analytics: {
-    get: (vehicleId) => request(`/vehicles/${vehicleId}/analytics`)
+    get: (vehicleId, range = 'all') => {
+      const qs = range && range !== 'all' ? `?range=${encodeURIComponent(range)}` : '';
+      return request(`/vehicles/${vehicleId}/analytics${qs}`);
+    }
   },
   settings: {
     get: () => request('/users/settings'),
